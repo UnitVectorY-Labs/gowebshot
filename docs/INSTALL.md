@@ -16,6 +16,10 @@ permalink: /install
 
 ---
 
+## Prerequisites
+
+**gowebshot** uses headless Google Chrome or Chromium to render and capture webpages. Make sure Chrome or Chromium is installed on your machine, or pass an explicit binary path using `--chrome`.
+
 ## Installation Methods
 
 There are several ways to install **gowebshot**:
@@ -36,7 +40,7 @@ Install directly from the Go toolchain:
 go install github.com/UnitVectorY-Labs/gowebshot@latest
 ```
 
-This installs the command-line tool globally, allowing you to run `gowebshot` from any terminal. The intended use of this is as a library, but it can be used as a CLI tool as well for quick testing and development.
+This installs the command-line tool globally, allowing you to run `gowebshot` from any terminal.
 
 ### Build from Source
 

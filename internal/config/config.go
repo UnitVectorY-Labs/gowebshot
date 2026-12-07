@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -133,6 +135,50 @@ func (c Config) CaptureHeight() int {
 	return c.Height
 }
 
+// OutputWidth returns the final PNG width after cropping is applied.
+func (c Config) OutputWidth() int {
+	if c.Shift {
+		return c.Width
+	}
+	return c.Width - c.Crop.Horizontal()
+}
+
+// OutputHeight returns the final PNG height after cropping is applied.
+func (c Config) OutputHeight() int {
+	if c.Shift {
+		return c.Height
+	}
+	return c.Height - c.Crop.Vertical()
+}
+
+// ValidateFilename checks that filename is a safe single filename with either
+// no extension or a .png extension (case-insensitive).
+func ValidateFilename(filename string) error {
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		return fmt.Errorf("filename is required")
+	}
+	if filepath.IsAbs(name) {
+		return fmt.Errorf("filename must not be an absolute path")
+	}
+	for _, seg := range strings.FieldsFunc(name, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("filename must not contain path traversal sequences")
+		}
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("filename must not contain directory separators (use --dir instead)")
+	}
+	if name == "." {
+		return fmt.Errorf("filename is invalid")
+	}
+	// Only reject non-.png extensions; no extension is allowed (will default to .png at output time).
+	if ext := filepath.Ext(name); ext != "" && !strings.EqualFold(ext, ".png") {
+		return fmt.Errorf("output file must have .png extension")
+	}
+	return nil
+}
+
 // ApplyPreset sets Width and Height from the named preset.
 func (c *Config) ApplyPreset(preset Preset) error {
 	dims, ok := Presets[preset]
@@ -147,8 +193,22 @@ func (c *Config) ApplyPreset(preset Preset) error {
 
 // Validate checks that the configuration is complete and consistent.
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.URL) == "" {
+	trimmedURL := strings.TrimSpace(c.URL)
+	if trimmedURL == "" {
 		return fmt.Errorf("url is required")
+	}
+	parsedURL, err := url.Parse(trimmedURL)
+	if err != nil {
+		return fmt.Errorf("url is invalid: %w", err)
+	}
+	switch strings.ToLower(parsedURL.Scheme) {
+	case "http", "https":
+		if parsedURL.Host == "" {
+			return fmt.Errorf("url must include a host (for example https://example.com)")
+		}
+	case "file", "data", "about":
+	default:
+		return fmt.Errorf("url must include a valid scheme (for example https://example.com)")
 	}
 	if c.Width <= 0 {
 		return fmt.Errorf("width must be greater than 0")
@@ -156,7 +216,7 @@ func (c *Config) Validate() error {
 	if c.Height <= 0 {
 		return fmt.Errorf("height must be greater than 0")
 	}
-	if c.Zoom <= 0 {
+	if math.IsNaN(c.Zoom) || math.IsInf(c.Zoom, 0) || c.Zoom <= 0 {
 		return fmt.Errorf("zoom must be greater than 0")
 	}
 	if c.Scroll < 0 {
@@ -179,12 +239,8 @@ func (c *Config) Validate() error {
 	if c.Delay < 0 {
 		return fmt.Errorf("delay must be non-negative")
 	}
-	if strings.TrimSpace(c.Filename) == "" {
-		return fmt.Errorf("filename is required")
-	}
-	// Only reject non-.png extensions; no extension is allowed (will default to .png at output time).
-	if ext := filepath.Ext(c.Filename); ext != "" && ext != ".png" {
-		return fmt.Errorf("output file must have .png extension")
+	if err := ValidateFilename(c.Filename); err != nil {
+		return err
 	}
 	return nil
 }

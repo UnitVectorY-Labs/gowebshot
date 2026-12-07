@@ -1,6 +1,8 @@
 package config
 
 import (
+	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -305,5 +307,97 @@ func TestValidateCropWithShiftPasses(t *testing.T) {
 	cfg.Shift = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected crop with shift to pass, got %v", err)
+	}
+}
+
+func TestValidateURLSchemeAndHost(t *testing.T) {
+	invalidURLs := []string{
+		"example.com",
+		"localhost:8080",
+		"https://",
+		"ftp://example.com",
+	}
+	for _, raw := range invalidURLs {
+		t.Run(raw, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.URL = raw
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected error for invalid URL %q", raw)
+			}
+		})
+	}
+
+	validURLs := []string{
+		"https://example.com",
+		"http://127.0.0.1:8080/test",
+		"  https://example.com/path  ",
+		"file:///tmp/index.html",
+		"data:text/html,<h1>hi</h1>",
+	}
+	for _, raw := range validURLs {
+		t.Run("valid_"+raw, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.URL = raw
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("expected valid URL %q, got %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestValidateZoomNaNAndInf(t *testing.T) {
+	for _, val := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		cfg := DefaultConfig()
+		cfg.URL = "https://example.com"
+		cfg.Zoom = val
+		if err := cfg.Validate(); err == nil || err.Error() != "zoom must be greater than 0" {
+			t.Fatalf("expected zoom validation error for %v, got %v", val, err)
+		}
+	}
+}
+
+func TestValidateFilenameCases(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.URL = "https://example.com"
+
+	// Uppercase .PNG should be allowed (matches output.ResolvePath).
+	cfg.Filename = "SCREENSHOT.PNG"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected .PNG to be valid, got %v", err)
+	}
+
+	// Double dots inside a normal filename should be allowed.
+	cfg.Filename = "slide..1.png"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected slide..1.png to be valid, got %v", err)
+	}
+
+	// Path traversal and directory separators should be rejected.
+	for _, bad := range []string{"/abs/file.png", "../evil.png", "sub/shot.png", "."} {
+		cfg.Filename = bad
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected error for filename %q", bad)
+		}
+	}
+
+	cfg.Filename = "../../etc/evil.png"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "traversal") {
+		t.Fatalf("expected traversal error, got %v", err)
+	}
+}
+
+func TestOutputDimensions(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Width = 1920
+	cfg.Height = 1080
+	cfg.Crop = Crop{Top: 100, Bottom: 20, Left: 40, Right: 60}
+
+	if gotW, gotH := cfg.OutputWidth(), cfg.OutputHeight(); gotW != 1820 || gotH != 960 {
+		t.Fatalf("expected 1820x960 without shift, got %dx%d", gotW, gotH)
+	}
+
+	cfg.Shift = true
+	if gotW, gotH := cfg.OutputWidth(), cfg.OutputHeight(); gotW != 1920 || gotH != 1080 {
+		t.Fatalf("expected 1920x1080 with shift, got %dx%d", gotW, gotH)
 	}
 }

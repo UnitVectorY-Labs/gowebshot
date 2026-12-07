@@ -4,7 +4,7 @@
 
 Simple command line application for capturing screen shots of webpages.
 
-[![gowebshot CLI](./docs/cli.png)](cli.png)
+[![gowebshot CLI](./docs/cli.png)](./docs/cli.png)
 
 ## Features
 
