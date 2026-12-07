@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"image"
 	"image/draw"
@@ -32,16 +33,16 @@ type cdpRequest struct {
 
 // cdpResponse represents a Chrome DevTools Protocol response or event.
 type cdpResponse struct {
-	ID     int             `json:"id,omitempty"`
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  json.RawMessage `json:"error,omitempty"`
+	ID     int            `json:"id,omitempty"`
+	Method string         `json:"method,omitempty"`
+	Params jsontext.Value `json:"params,omitempty"`
+	Result jsontext.Value `json:"result,omitempty"`
+	Error  jsontext.Value `json:"error,omitempty"`
 }
 
 type cdpEvent struct {
 	Method string
-	Params json.RawMessage
+	Params jsontext.Value
 }
 
 const maxBufferedEvents = 1024
@@ -57,7 +58,7 @@ func (s *cdpSender) clearEvents() {
 	s.events = nil
 }
 
-func (s *cdpSender) bufferEvent(method string, params json.RawMessage) {
+func (s *cdpSender) bufferEvent(method string, params jsontext.Value) {
 	if method == "" {
 		return
 	}
@@ -67,7 +68,7 @@ func (s *cdpSender) bufferEvent(method string, params json.RawMessage) {
 	s.events = append(s.events, cdpEvent{Method: method, Params: params})
 }
 
-func (s *cdpSender) popBufferedEvent(method string) (json.RawMessage, bool) {
+func (s *cdpSender) popBufferedEvent(method string) (jsontext.Value, bool) {
 	for i, ev := range s.events {
 		if ev.Method == method {
 			params := ev.Params
@@ -78,9 +79,21 @@ func (s *cdpSender) popBufferedEvent(method string) (json.RawMessage, bool) {
 	return nil, false
 }
 
+func (s *cdpSender) readResponse() (cdpResponse, error) {
+	var resp cdpResponse
+	_, data, err := s.ws.ReadMessage()
+	if err != nil {
+		return resp, err
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return resp, err
+	}
+	return resp, nil
+}
+
 // call sends a CDP command and blocks until the matching response arrives,
 // buffering any interleaved CDP events.
-func (s *cdpSender) call(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+func (s *cdpSender) call(ctx context.Context, method string, params map[string]any) (jsontext.Value, error) {
 	s.nextID++
 	id := s.nextID
 
@@ -95,7 +108,11 @@ func (s *cdpSender) call(ctx context.Context, method string, params map[string]a
 		Method: method,
 		Params: params,
 	}
-	if err := s.ws.WriteJSON(msg); err != nil {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s: %w", method, err)
+	}
+	if err := s.ws.WriteMessage(websocket.TextMessage, data); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("context cancelled sending %s: %w", method, ctx.Err())
 		}
@@ -113,8 +130,8 @@ func (s *cdpSender) call(ctx context.Context, method string, params map[string]a
 			}
 		}
 
-		var resp cdpResponse
-		if err := s.ws.ReadJSON(&resp); err != nil {
+		resp, err := s.readResponse()
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("context cancelled waiting for %s: %w", method, ctx.Err())
 			}
@@ -137,7 +154,7 @@ func (s *cdpSender) call(ctx context.Context, method string, params map[string]a
 
 // waitForEvent waits for a CDP event with the given method name, first checking
 // any events already buffered during prior command calls.
-func (s *cdpSender) waitForEvent(ctx context.Context, method string) (json.RawMessage, error) {
+func (s *cdpSender) waitForEvent(ctx context.Context, method string) (jsontext.Value, error) {
 	if params, ok := s.popBufferedEvent(method); ok {
 		return params, nil
 	}
@@ -153,8 +170,8 @@ func (s *cdpSender) waitForEvent(ctx context.Context, method string) (json.RawMe
 			}
 		}
 
-		var resp cdpResponse
-		if err := s.ws.ReadJSON(&resp); err != nil {
+		resp, err := s.readResponse()
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("context cancelled waiting for %s: %w", method, ctx.Err())
 			}
