@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/UnitVectorY-Labs/gowebshot/internal/config"
@@ -20,7 +21,7 @@ func ParseFlags(args []string) (config.Config, bool, bool, error) {
 	url := fs.String("url", "", "URL to capture")
 	dir := fs.String("dir", "", "output directory")
 	filename := fs.String("filename", "screenshot.png", "output filename")
-	preset := fs.String("preset", "", "screen resolution preset ("+fmt.Sprintf("%v", config.PresetNames())+")")
+	preset := fs.String("preset", "", "screen resolution preset ("+strings.Join(config.PresetNames(), ", ")+")")
 	width := fs.Int("width", 0, "viewport width in pixels")
 	height := fs.Int("height", 0, "viewport height in pixels")
 	zoom := fs.Float64("zoom", 1.0, "page zoom level")
@@ -42,18 +43,30 @@ func ParseFlags(args []string) (config.Config, bool, bool, error) {
 		return config.Config{}, false, true, nil
 	}
 
-	urlProvided := false
+	if fs.NArg() > 0 {
+		return config.Config{}, false, false, fmt.Errorf("unexpected positional arguments: %s (use --url to specify a URL)", strings.Join(fs.Args(), " "))
+	}
+
+	var (
+		urlProvided bool
+		hasPreset   bool
+		hasWidth    bool
+		hasHeight   bool
+	)
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "url" {
+		switch f.Name {
+		case "url":
 			urlProvided = true
+		case "preset":
+			hasPreset = true
+		case "width":
+			hasWidth = true
+		case "height":
+			hasHeight = true
 		}
 	})
 
 	// Validate preset vs explicit dimensions.
-	hasPreset := *preset != ""
-	hasWidth := *width != 0
-	hasHeight := *height != 0
-
 	if hasPreset && (hasWidth || hasHeight) {
 		return config.Config{}, false, false, fmt.Errorf("cannot use --preset with --width/--height")
 	}
@@ -75,9 +88,9 @@ func ParseFlags(args []string) (config.Config, bool, bool, error) {
 		cfg.Height = *height
 	}
 
-	cfg.URL = *url
-	cfg.Dir = *dir
-	cfg.Filename = *filename
+	cfg.URL = strings.TrimSpace(*url)
+	cfg.Dir = strings.TrimSpace(*dir)
+	cfg.Filename = strings.TrimSpace(*filename)
 	cfg.Zoom = *zoom
 	cfg.Scroll = *scroll
 	if *crop != "" {
@@ -89,7 +102,7 @@ func ParseFlags(args []string) (config.Config, bool, bool, error) {
 	}
 	cfg.Shift = *shift
 	cfg.Delay = *delay
-	cfg.ChromePath = *chrome
+	cfg.ChromePath = strings.TrimSpace(*chrome)
 
 	return cfg, !urlProvided, false, nil
 }

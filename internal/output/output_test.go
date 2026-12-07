@@ -138,3 +138,60 @@ func TestResolvePath_RejectsPathTraversal(t *testing.T) {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
+
+func TestResolvePath_AllowsDoubleDotsInFilename(t *testing.T) {
+	dir := t.TempDir()
+	got, err := ResolvePath(dir, "slide..1.png")
+	if err != nil {
+		t.Fatalf("expected slide..1.png to be allowed, got %v", err)
+	}
+	if filepath.Base(got) != "slide..1.png" {
+		t.Fatalf("expected slide..1.png, got %s", filepath.Base(got))
+	}
+}
+
+func TestResolvePath_RejectsDirectorySeparatorsInFilename(t *testing.T) {
+	dir := t.TempDir()
+	_, err := ResolvePath(dir, "sub/shot.png")
+	if err == nil {
+		t.Fatal("expected error for subdirectory in filename")
+	}
+	if !strings.Contains(err.Error(), "directory separators") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestResolvePath_DoesNotCreateDirOnInvalidExtension(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "should-not-exist")
+	_, err := ResolvePath(dir, "shot.jpg")
+	if err == nil {
+		t.Fatal("expected error for non-.png extension")
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected directory %s not to be created on validation failure", dir)
+	}
+}
+
+func TestResolvePath_ExpandsHomeDir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("cannot determine home dir: %v", err)
+	}
+
+	got, err := expandHomeDir("~/screenshots")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := filepath.Join(home, "screenshots")
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+
+	gotHome, err := expandHomeDir("~")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotHome != home {
+		t.Fatalf("expected %q, got %q", home, gotHome)
+	}
+}

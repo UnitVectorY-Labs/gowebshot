@@ -4,7 +4,7 @@ go 1.27.0 // GOVERSION
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.10
-	github.com/charmbracelet/lipgloss v1.1.0
+	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/gorilla/websocket v1.5.3
 )
 

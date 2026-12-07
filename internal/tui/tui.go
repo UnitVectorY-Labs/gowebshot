@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -19,6 +21,18 @@ type captureResultMsg struct {
 	path string
 	size int64
 	err  error
+}
+
+type spinnerTickMsg struct{}
+
+type fieldValidationError struct {
+	tab        int
+	fieldIndex int
+	msg        string
+}
+
+func (e fieldValidationError) Error() string {
+	return e.msg
 }
 
 type fieldID int
@@ -40,7 +54,12 @@ const (
 	fieldShift
 )
 
-const delayStep = 100 * time.Millisecond
+const (
+	delayStep     = 100 * time.Millisecond
+	quitPromptMsg = "Press Esc again to quit"
+)
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 type model struct {
 	tabs      []string
@@ -52,9 +71,12 @@ type model struct {
 	dir      string
 	filename string
 
-	presetIndex   int
-	presetNames   []string
-	presetPicking bool
+	presetIndex    int
+	presetNames    []string
+	presetPicking  bool
+	presetOriginal int
+	widthOriginal  string
+	heightOriginal string
 
 	customWidth  string
 	customHeight string
@@ -68,11 +90,14 @@ type model struct {
 	shift        bool
 
 	editingField fieldID
+	editOriginal string
 	fieldCursors map[fieldID]int
 
 	chromePath string
 
 	capturing      bool
+	captureCancel  context.CancelFunc
+	spinnerFrame   int
 	message        string
 	messageIsError bool
 
@@ -88,11 +113,15 @@ var (
 	dimColor      = lipgloss.Color("#7E95AD")
 	textColor     = lipgloss.Color("#E8EEF5")
 	brightColor   = lipgloss.Color("#FFF7ED")
-	successColor  = lipgloss.Color("#67E8B2")
-	errorColor    = lipgloss.Color("#FF8C82")
 	bgColor       = lipgloss.Color("#081B2E")
 	fieldBgColor  = lipgloss.Color("#102A44")
 	activeBgColor = lipgloss.Color("#173A5E")
+
+	outerTitleColor   = lipgloss.AdaptiveColor{Light: "#C45D00", Dark: "#F28C28"}
+	outerHelpColor    = lipgloss.AdaptiveColor{Light: "#5A6B7C", Dark: "#7E95AD"}
+	outerSuccessColor = lipgloss.AdaptiveColor{Light: "#0E7A4D", Dark: "#67E8B2"}
+	outerErrorColor   = lipgloss.AdaptiveColor{Light: "#C02920", Dark: "#FF8C82"}
+	outerAccentColor  = lipgloss.AdaptiveColor{Light: "#B85C00", Dark: "#FFB869"}
 
 	activeTabStyle = lipgloss.NewStyle().
 			Bold(true).
@@ -106,7 +135,7 @@ var (
 				Padding(0, 2)
 
 	contentStyle = lipgloss.NewStyle().
-			Padding(1, 2).
+			Padding(0, 1).
 			Foreground(textColor)
 
 	labelStyle = lipgloss.NewStyle().
@@ -143,11 +172,11 @@ var (
 				Bold(true)
 
 	successMsgStyle = lipgloss.NewStyle().
-			Foreground(successColor).
+			Foreground(outerSuccessColor).
 			Bold(true)
 
 	errorMsgStyle = lipgloss.NewStyle().
-			Foreground(errorColor).
+			Foreground(outerErrorColor).
 			Bold(true)
 
 	sectionStyle = lipgloss.NewStyle().
@@ -156,12 +185,16 @@ var (
 			Background(bgColor).
 			Padding(1, 2)
 
-	helpStyle = lipgloss.NewStyle().
+	innerHelpStyle = lipgloss.NewStyle().
 			Foreground(dimColor).
 			Italic(true)
 
+	helpStyle = lipgloss.NewStyle().
+			Foreground(outerHelpColor).
+			Italic(true)
+
 	titleStyle = lipgloss.NewStyle().
-			Foreground(primaryColor).
+			Foreground(outerTitleColor).
 			Bold(true)
 )
 
@@ -235,27 +268,95 @@ func (m model) fieldCountForTab() int {
 	}
 }
 
-func (m model) buildConfig() config.Config {
-	defaults := config.DefaultConfig()
+func (m model) buildConfig() (config.Config, error) {
+	width, err := strconv.Atoi(strings.TrimSpace(m.customWidth))
+	if err != nil || width <= 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 1,
+			msg:        "width must be a positive integer",
+		}
+	}
 
-	zoomPercent := max(parseIntOrDefault(m.zoomPercent, int(math.Round(defaults.Zoom*100))), 1)
+	height, err := strconv.Atoi(strings.TrimSpace(m.customHeight))
+	if err != nil || height <= 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 2,
+			msg:        "height must be a positive integer",
+		}
+	}
 
-	scroll := max(parseIntOrDefault(m.scroll, defaults.Scroll), 0)
+	zoomPercent, err := strconv.Atoi(strings.TrimSpace(m.zoomPercent))
+	if err != nil || zoomPercent <= 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 3,
+			msg:        "zoom must be a positive integer percentage",
+		}
+	}
 
-	delay := max(parseDurationOrDefault(m.delay, defaults.Delay), 0)
+	scroll, err := strconv.Atoi(strings.TrimSpace(m.scroll))
+	if err != nil || scroll < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 4,
+			msg:        "scroll must be a non-negative integer",
+		}
+	}
 
-	cropTop := max(parseIntOrDefault(m.cropTop, defaults.Crop.Top), 0)
-	cropBottom := max(parseIntOrDefault(m.cropBottom, defaults.Crop.Bottom), 0)
-	cropLeft := max(parseIntOrDefault(m.cropLeft, defaults.Crop.Left), 0)
-	cropRight := max(parseIntOrDefault(m.cropRight, defaults.Crop.Right), 0)
+	delay, err := time.ParseDuration(strings.TrimSpace(m.delay))
+	if err != nil || delay < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 5,
+			msg:        "delay must be a valid non-negative duration (for example 500ms or 1s)",
+		}
+	}
+
+	cropTop, err := strconv.Atoi(strings.TrimSpace(m.cropTop))
+	if err != nil || cropTop < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 6,
+			msg:        "crop top must be a non-negative integer",
+		}
+	}
+
+	cropBottom, err := strconv.Atoi(strings.TrimSpace(m.cropBottom))
+	if err != nil || cropBottom < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 7,
+			msg:        "crop bottom must be a non-negative integer",
+		}
+	}
+
+	cropLeft, err := strconv.Atoi(strings.TrimSpace(m.cropLeft))
+	if err != nil || cropLeft < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 8,
+			msg:        "crop left must be a non-negative integer",
+		}
+	}
+
+	cropRight, err := strconv.Atoi(strings.TrimSpace(m.cropRight))
+	if err != nil || cropRight < 0 {
+		return config.Config{}, fieldValidationError{
+			tab:        3,
+			fieldIndex: 9,
+			msg:        "crop right must be a non-negative integer",
+		}
+	}
 
 	cfg := config.Config{
-		URL:      m.url,
-		Dir:      m.dir,
-		Filename: m.filename,
+		URL:      strings.TrimSpace(m.url),
+		Dir:      strings.TrimSpace(m.dir),
+		Filename: strings.TrimSpace(m.filename),
 		Preset:   config.Preset(m.currentPreset()),
-		Width:    m.resolutionWidth(),
-		Height:   m.resolutionHeight(),
+		Width:    width,
+		Height:   height,
 		Zoom:     float64(zoomPercent) / 100,
 		Scroll:   scroll,
 		Crop: config.Crop{
@@ -269,7 +370,7 @@ func (m model) buildConfig() config.Config {
 		ChromePath: m.chromePath,
 	}
 
-	return cfg
+	return cfg, nil
 }
 
 func (m *model) stopAllEditing() {
@@ -296,9 +397,15 @@ func (m model) Init() tea.Cmd {
 	return nil
 }
 
-func doCapture(cfg config.Config) tea.Cmd {
+func tickSpinner() tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
+		return spinnerTickMsg{}
+	})
+}
+
+func doCapture(ctx context.Context, cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
-		data, err := capture.Capture(cfg)
+		data, err := capture.Capture(ctx, cfg)
 		if err != nil {
 			return captureResultMsg{err: err}
 		}
@@ -336,8 +443,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		return m, nil
 
+	case spinnerTickMsg:
+		if !m.capturing {
+			return m, nil
+		}
+		m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
+		return m, tickSpinner()
+
 	case captureResultMsg:
 		m.capturing = false
+		if m.captureCancel != nil {
+			m.captureCancel()
+			m.captureCancel = nil
+		}
 		if msg.err != nil {
 			m.message = fmt.Sprintf("Error: %v", msg.err)
 			m.messageIsError = true
@@ -349,13 +467,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyCtrlC {
+			if m.captureCancel != nil {
+				m.captureCancel()
+				m.captureCancel = nil
+			}
 			return m, tea.Quit
 		}
 		if m.capturing {
 			return m, nil
 		}
-		if msg.Type != tea.KeyEsc {
+		if msg.Type != tea.KeyEsc && m.escOnce {
 			m.escOnce = false
+			if m.message == quitPromptMsg {
+				m.message = ""
+			}
 		}
 		if m.isEditing() {
 			return m.handleEditing(msg)
@@ -371,7 +496,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) handleEditing(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
-	case tea.KeyEsc, tea.KeyEnter:
+	case tea.KeyEnter:
+		m.stopAllEditing()
+		return m, nil
+	case tea.KeyEsc:
+		field := m.editingField
+		m.setValueForField(field, m.editOriginal)
+		if field == fieldWidth || field == fieldHeight {
+			m.syncPresetFromDimensions()
+		}
 		m.stopAllEditing()
 		return m, nil
 	case tea.KeyBackspace:
@@ -386,11 +519,19 @@ func (m model) handleEditing(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyRight:
 		m.moveCursor(1)
 		return m, nil
-	case tea.KeyHome:
+	case tea.KeyHome, tea.KeyCtrlA:
 		m.moveCursorToStart()
 		return m, nil
-	case tea.KeyEnd:
+	case tea.KeyEnd, tea.KeyCtrlE:
 		m.moveCursorToEnd()
+		return m, nil
+	case tea.KeyCtrlU:
+		field := m.editingField
+		m.setValueForField(field, "")
+		m.setCursorForField(field, 0)
+		if field == fieldWidth || field == fieldHeight {
+			m.syncPresetFromDimensions()
+		}
 		return m, nil
 	case tea.KeyUp:
 		m.adjustEditingValue(1)
@@ -410,9 +551,12 @@ func (m model) handleEditing(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m *model) handlePresetPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m model) handlePresetPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEsc:
+		m.presetIndex = m.presetOriginal
+		m.customWidth = m.widthOriginal
+		m.customHeight = m.heightOriginal
 		m.presetPicking = false
 	case tea.KeyLeft, tea.KeyUp:
 		if m.presetIndex > 0 {
@@ -427,7 +571,7 @@ func (m *model) handlePresetPicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnter:
 		m.presetPicking = false
 	}
-	return *m, nil
+	return m, nil
 }
 
 func (m model) handleNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -477,6 +621,9 @@ func (m model) activateField() (tea.Model, tea.Cmd) {
 		switch m.fieldIndex {
 		case 0:
 			m.stopAllEditing()
+			m.presetOriginal = m.presetIndex
+			m.widthOriginal = m.customWidth
+			m.heightOriginal = m.customHeight
 			m.presetPicking = true
 		case 1:
 			m.startEditing(fieldWidth)
@@ -504,49 +651,66 @@ func (m model) activateField() (tea.Model, tea.Cmd) {
 }
 
 func (m model) triggerCapture() (tea.Model, tea.Cmd) {
-	cfg := m.buildConfig()
+	cfg, err := m.buildConfig()
+	if err != nil {
+		m.applyValidationError(err)
+		return m, nil
+	}
 	if err := cfg.Validate(); err != nil {
-		errMsg := err.Error()
-		m.message = errMsg
-		m.messageIsError = true
-
-		switch {
-		case strings.Contains(errMsg, "url"):
-			m.activeTab = 1
-			m.fieldIndex = 0
-			m.message = "URL is required"
-		case strings.Contains(errMsg, "filename"):
-			m.activeTab = 2
-			m.fieldIndex = 1
-		case strings.Contains(errMsg, "width"):
-			m.activeTab = 3
-			m.fieldIndex = 1
-		case strings.Contains(errMsg, "height"):
-			m.activeTab = 3
-			m.fieldIndex = 2
-		case strings.Contains(errMsg, "zoom"):
-			m.activeTab = 3
-			m.fieldIndex = 3
-		case strings.Contains(errMsg, "scroll"):
-			m.activeTab = 3
-			m.fieldIndex = 4
-		case strings.Contains(errMsg, "delay"):
-			m.activeTab = 3
-			m.fieldIndex = 5
-		case strings.Contains(errMsg, "crop"):
-			m.activeTab = 3
-			m.fieldIndex = 6
-		case strings.Contains(errMsg, "shift"):
-			m.activeTab = 3
-			m.fieldIndex = 10
-		}
+		m.applyValidationError(err)
 		return m, nil
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	m.capturing = true
+	m.captureCancel = cancel
+	m.spinnerFrame = 0
 	m.message = "Capturing screenshot..."
 	m.messageIsError = false
-	return m, doCapture(cfg)
+	return m, tea.Batch(doCapture(ctx, cfg), tickSpinner())
+}
+
+func (m *model) applyValidationError(err error) {
+	m.message = err.Error()
+	m.messageIsError = true
+
+	var fve fieldValidationError
+	if errors.As(err, &fve) {
+		m.activeTab = fve.tab
+		m.fieldIndex = fve.fieldIndex
+		return
+	}
+
+	errMsg := err.Error()
+	switch {
+	case strings.Contains(errMsg, "url"):
+		m.activeTab = 1
+		m.fieldIndex = 0
+	case strings.Contains(errMsg, "filename"), strings.Contains(errMsg, ".png"):
+		m.activeTab = 2
+		m.fieldIndex = 1
+	case strings.Contains(errMsg, "shift requires"):
+		m.activeTab = 3
+		m.fieldIndex = 10
+	case strings.Contains(errMsg, "crop"):
+		m.activeTab = 3
+		m.fieldIndex = 6
+	case strings.Contains(errMsg, "width"):
+		m.activeTab = 3
+		m.fieldIndex = 1
+	case strings.Contains(errMsg, "height"):
+		m.activeTab = 3
+		m.fieldIndex = 2
+	case strings.Contains(errMsg, "zoom"):
+		m.activeTab = 3
+		m.fieldIndex = 3
+	case strings.Contains(errMsg, "scroll"):
+		m.activeTab = 3
+		m.fieldIndex = 4
+	case strings.Contains(errMsg, "delay"):
+		m.activeTab = 3
+		m.fieldIndex = 5
+	}
 }
 
 func (m model) handleEsc() (tea.Model, tea.Cmd) {
@@ -563,7 +727,7 @@ func (m model) handleEsc() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 	m.escOnce = true
-	m.message = "Press Esc again to quit"
+	m.message = quitPromptMsg
 	m.messageIsError = false
 	return m, nil
 }
@@ -571,7 +735,8 @@ func (m model) handleEsc() (tea.Model, tea.Cmd) {
 func (m *model) startEditing(field fieldID) {
 	m.stopAllEditing()
 	m.editingField = field
-	m.setCursorForField(field, len([]rune(m.valueForField(field))))
+	m.editOriginal = m.valueForField(field)
+	m.setCursorForField(field, len([]rune(m.editOriginal)))
 }
 
 func (m *model) syncPresetDimensions() {
@@ -845,18 +1010,18 @@ func (m *model) adjustEditingValue(step int) {
 }
 
 func (m model) View() string {
-	if m.width < 60 || m.height < 16 {
+	if m.width > 0 && m.height > 0 && (m.width < 60 || m.height < 22) {
 		msg := lipgloss.NewStyle().
-			Foreground(errorColor).
+			Foreground(outerErrorColor).
 			Bold(true).
-			Render("Terminal too small. Resize to at least 60x16.")
+			Render("Terminal too small. Resize to at least 60x22.")
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, msg)
 	}
 
 	var b strings.Builder
 
 	b.WriteString(titleStyle.Render("  gowebshot"))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
 	b.WriteString(m.renderTabBar())
 	b.WriteString("\n")
 
@@ -871,16 +1036,17 @@ func (m model) View() string {
 	case 2:
 		content = m.viewOutput()
 	case 3:
-		content = m.viewSettings()
+		content = m.viewSettings(contentWidth)
 	}
 
 	b.WriteString(sectionStyle.Width(contentWidth).Render(contentStyle.Render(content)))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
 
 	if m.message != "" {
 		if m.capturing {
-			spinner := lipgloss.NewStyle().Foreground(accentColor).Bold(true).Render("⟳ ")
-			b.WriteString(spinner + lipgloss.NewStyle().Foreground(accentColor).Render(m.message))
+			frame := spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
+			spinner := lipgloss.NewStyle().Foreground(outerAccentColor).Bold(true).Render(frame + " ")
+			b.WriteString(spinner + lipgloss.NewStyle().Foreground(outerAccentColor).Render(m.message))
 		} else if m.messageIsError {
 			b.WriteString(errorMsgStyle.Render("✗ " + m.message))
 		} else {
@@ -889,7 +1055,6 @@ func (m model) View() string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("\n")
 	b.WriteString(m.renderHelp())
 
 	return b.String()
@@ -916,19 +1081,19 @@ func (m model) renderTabBar() string {
 
 func (m model) renderHelp() string {
 	if m.capturing {
-		return helpStyle.Render("  Ctrl+C quit")
+		return helpStyle.Render("  Ctrl+C cancel and quit")
 	}
 	if m.isEditing() {
-		text := "  Enter confirm • Esc cancel • ←/→ move cursor • Backspace/Delete edit"
+		text := "  Enter confirm • Esc cancel • ←/→ cursor • Ctrl+U clear"
 		if isNumericField(m.editingField) {
-			text += " • ↑/↓ adjust value"
+			text += " • ↑/↓ adjust"
 		}
 		return helpStyle.Render(text)
 	}
 	if m.presetPicking {
 		return helpStyle.Render("  ←/→/↑/↓ cycle preset • Enter confirm • Esc cancel")
 	}
-	return helpStyle.Render("  ←/→/Tab switch tabs • ↑/↓ move fields • Enter select • Esc back • Ctrl+C quit")
+	return helpStyle.Render("  ←/→/Tab switch tabs • ↑/↓ move • Enter select • Esc back • Ctrl+C quit")
 }
 
 func (m model) viewGenerate() string {
@@ -944,18 +1109,36 @@ func (m model) viewGenerate() string {
 		dirVal = lipgloss.NewStyle().Foreground(dimColor).Render("(current directory)")
 	}
 
+	zoomVal := strings.TrimSpace(m.zoomPercent)
+	if zoomVal == "" {
+		zoomVal = lipgloss.NewStyle().Foreground(dimColor).Render("(empty)")
+	} else {
+		zoomVal += "%"
+	}
+
+	scrollVal := strings.TrimSpace(m.scroll)
+	if scrollVal == "" {
+		scrollVal = lipgloss.NewStyle().Foreground(dimColor).Render("(empty)")
+	} else {
+		scrollVal += "px"
+	}
+
+	delayVal := strings.TrimSpace(m.delay)
+	if delayVal == "" {
+		delayVal = lipgloss.NewStyle().Foreground(dimColor).Render("(empty)")
+	}
+
 	lines = append(lines,
 		renderReadOnlyField("URL", urlVal),
 		renderReadOnlyField("Directory", dirVal),
 		renderReadOnlyField("Filename", m.filename),
 		renderReadOnlyField("Preset", m.presetLabel(m.currentPreset())),
-		renderReadOnlyField("Width", fmt.Sprintf("%d px", m.resolutionWidth())),
-		renderReadOnlyField("Height", fmt.Sprintf("%d px", m.resolutionHeight())),
-		renderReadOnlyField("Zoom", m.zoomPercent+"%"),
-		renderReadOnlyField("Scroll", m.scroll+"px"),
+		renderReadOnlyField("Output Size", m.outputSizeSummary()),
+		renderReadOnlyField("Zoom", zoomVal),
+		renderReadOnlyField("Scroll", scrollVal),
 		renderReadOnlyField("Crop", m.cropSummary()),
 		renderReadOnlyField("Shift", m.enabledLabel(m.shift)),
-		renderReadOnlyField("Delay", m.delay),
+		renderReadOnlyField("Delay", delayVal),
 		"",
 	)
 
@@ -968,6 +1151,34 @@ func (m model) viewGenerate() string {
 	return strings.Join(lines, "\n")
 }
 
+func (m model) outputSizeSummary() string {
+	cfg, err := m.buildConfig()
+	if err != nil {
+		return fmt.Sprintf("%s × %s px", displayOrEmpty(m.customWidth), displayOrEmpty(m.customHeight))
+	}
+
+	outW := cfg.OutputWidth()
+	outH := cfg.OutputHeight()
+	if outW <= 0 || outH <= 0 {
+		return fmt.Sprintf("invalid crop for %d × %d px", cfg.Width, cfg.Height)
+	}
+
+	if cfg.Crop.IsZero() {
+		return fmt.Sprintf("%d × %d px", outW, outH)
+	}
+	if cfg.Shift {
+		return fmt.Sprintf("%d × %d px (captured at %d × %d)", outW, outH, cfg.CaptureWidth(), cfg.CaptureHeight())
+	}
+	return fmt.Sprintf("%d × %d px (cropped from %d × %d)", outW, outH, cfg.Width, cfg.Height)
+}
+
+func displayOrEmpty(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "?"
+	}
+	return strings.TrimSpace(s)
+}
+
 func renderReadOnlyField(label, value string) string {
 	return labelStyle.Render(label+":") + " " + valueStyle.Render(value)
 }
@@ -976,7 +1187,7 @@ func (m model) viewInput() string {
 	return strings.Join([]string{
 		m.renderEditableField("URL", m.url, m.editingField == fieldURL, 0),
 		"",
-		helpStyle.Render("  Enter the URL of the page to capture."),
+		innerHelpStyle.Render("  Enter the URL to capture (e.g. https://example.com)."),
 	}, "\n")
 }
 
@@ -985,14 +1196,14 @@ func (m model) viewOutput() string {
 		m.renderEditableField("Directory", m.dir, m.editingField == fieldDir, 0),
 		m.renderEditableField("Filename", m.filename, m.editingField == fieldFilename, 1),
 		"",
-		helpStyle.Render("  Use ← and → while editing to move through long paths."),
+		innerHelpStyle.Render("  Use ←/→ to move cursor. Leading ~ expands to home dir."),
 	}, "\n")
 }
 
-func (m model) viewSettings() string {
+func (m model) viewSettings(contentWidth int) string {
 	var lines []string
 
-	presetValue := m.renderPresetField()
+	presetValue := m.renderPresetField(contentWidth)
 	if m.fieldIndex == 0 && !m.isEditing() && !m.presetPicking {
 		lines = append(lines, cursorStyle.Render("▸ ")+labelStyle.Render("Preset:")+" "+presetValue)
 	} else {
@@ -1011,8 +1222,7 @@ func (m model) viewSettings() string {
 		m.renderEditableField("Crop Right", m.cropRight, m.editingField == fieldCropRight, 9),
 		m.renderToggleField("Shift", m.shift, 10),
 		"",
-		helpStyle.Render("  Selecting a preset loads its dimensions. Editing width or height switches to custom when needed."),
-		helpStyle.Render("  Crop values are pixels removed after capture. Enable Shift to keep the requested output size."),
+		innerHelpStyle.Render("  Shift expands the capture so crop keeps the target size."),
 	)
 
 	return strings.Join(lines, "\n")
@@ -1076,21 +1286,48 @@ func (m model) enabledLabel(enabled bool) string {
 }
 
 func (m model) cropSummary() string {
-	return fmt.Sprintf("top %spx, bottom %spx, left %spx, right %spx", m.cropTop, m.cropBottom, m.cropLeft, m.cropRight)
+	return fmt.Sprintf("top %spx, bottom %spx, left %spx, right %spx",
+		displayOrEmpty(m.cropTop),
+		displayOrEmpty(m.cropBottom),
+		displayOrEmpty(m.cropLeft),
+		displayOrEmpty(m.cropRight),
+	)
 }
 
-func (m model) renderPresetField() string {
+func (m model) renderPresetField(contentWidth int) string {
 	if m.presetPicking {
-		var parts []string
+		availableWidth := max(contentWidth-24, 24)
+		var rows []string
+		var currentRow []string
+		currentRowWidth := 0
+
 		for i, name := range m.presetNames {
 			label := m.presetLabel(name)
 			style := lipgloss.NewStyle().Foreground(dimColor).Padding(0, 1)
 			if i == m.presetIndex {
 				style = style.Foreground(brightColor).Background(primaryColor).Bold(true)
 			}
-			parts = append(parts, style.Render(label))
+			rendered := style.Render(label)
+			itemWidth := lipgloss.Width(rendered)
+
+			if len(currentRow) > 0 && currentRowWidth+itemWidth > availableWidth {
+				rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Center, currentRow...))
+				currentRow = nil
+				currentRowWidth = 0
+			}
+			currentRow = append(currentRow, rendered)
+			currentRowWidth += itemWidth
 		}
-		return lipgloss.JoinHorizontal(lipgloss.Center, parts...)
+		if len(currentRow) > 0 {
+			rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Center, currentRow...))
+		}
+		if len(rows) > 1 {
+			indent := strings.Repeat(" ", 17)
+			for i := 1; i < len(rows); i++ {
+				rows[i] = indent + rows[i]
+			}
+		}
+		return strings.Join(rows, "\n")
 	}
 
 	arrow := lipgloss.NewStyle().Foreground(accentColor).Render(" ◂▸")

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 
 	"github.com/UnitVectorY-Labs/gowebshot/internal/capture"
 	"github.com/UnitVectorY-Labs/gowebshot/internal/cli"
@@ -57,7 +60,6 @@ func main() {
 	}
 
 	if isInteractive {
-		fmt.Fprintln(os.Stderr, "Running in interactive TUI mode...")
 		if err := tui.Run(cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -65,14 +67,15 @@ func main() {
 		return
 	}
 
-	fmt.Fprintln(os.Stderr, "Running in non-interactive mode...")
-
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "Validation error: %v\n", err)
 		os.Exit(1)
 	}
 
-	data, err := capture.Capture(cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	data, err := capture.Capture(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Capture error: %v\n", err)
 		os.Exit(1)

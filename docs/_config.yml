@@ -1,9 +1,13 @@
 title: gowebshot
 description: "Simple command line application for capturing screen shots of webpages."
 
-remote_theme: just-the-docs/just-the-docs@v0.12.0
+remote_theme: UnitVectorY-Labs/uvy-docs-theme@v0.4.0
 plugins:
   - jekyll-remote-theme
+
+uvy_docs:
+  license: "MIT License"
+  license_url: "https://github.com/UnitVectorY-Labs/gowebshot/blob/main/LICENSE"
 
 callouts:
   highlight:
@@ -24,7 +28,7 @@ callouts:
 mermaid:
   # Version of mermaid library
   # Pick an available version from https://cdn.jsdelivr.net/npm/mermaid/
-  version: "11.16.1" # MERMAIDVERSION
+  version: "12.3.0" # MERMAIDVERSION
 
 # External navigation links
 nav_external_links:
