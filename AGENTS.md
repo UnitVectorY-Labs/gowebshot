@@ -1,6 +1,6 @@
 # gowebshot Agent Notes
 
-This is a Go based library first with a companion command line application that follows idiomatic Go conventions. The purpose is to provide a method of validating a JSON Schema is strictly utilizing a subset of the JSON Schema specification as limited by various specific use cases, commonly utilized by LLMs when generating structured JSON output.
+This is a Go command-line application and interactive TUI for capturing webpage screenshots via headless Chrome/Chromium using the Chrome DevTools Protocol (CDP), following idiomatic Go conventions.
 
 ## Repo Conventions For The Agent
 - Treat `docs/` as required source of truth alongside code. When behavior changes, update the matching doc pages in the same PR.

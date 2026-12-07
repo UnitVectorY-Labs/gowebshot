@@ -48,17 +48,18 @@ The TUI provides four tabs:
 | `←`/`→` or `Tab`/`Shift+Tab` | Switch between tabs |
 | `↑`/`↓` | Move between fields |
 | `Enter` | Edit focused field or trigger action |
-| `Space` | Trigger generate on Generate tab |
-| `Esc` | Back (exit edit or picker, move to the first field, return to Input, then quit on second press) |
-| `Ctrl+C` | Quit immediately |
+| `Space` | Activate focused field, toggle option, or trigger generate |
+| `Esc` | Back (cancel edit or picker, move to the first field, return to Input, then quit on second press) |
+| `Ctrl+C` | Cancel any in-progress capture and quit immediately |
 
 While editing a field:
 
 | Key | Action |
 |-----|--------|
 | `←`/`→` | Move the cursor within the field |
-| `Home` / `End` | Jump to the start or end of the field |
+| `Home` / `End` or `Ctrl+A` / `Ctrl+E` | Jump to the start or end of the field |
+| `Ctrl+U` | Clear the current field |
 | `Backspace` / `Delete` | Remove characters around the cursor |
-| `↑`/`↓` | Adjust numeric settings such as zoom, scroll, and delay |
+| `↑`/`↓` | Adjust numeric settings such as width, height, zoom, scroll, crop, and delay |
 | `Enter` | Confirm edits |
-| `Esc` | Cancel editing |
+| `Esc` | Cancel editing and restore the previous value |

@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,5 +178,33 @@ func TestVersionFlagReturnsShowVersion(t *testing.T) {
 	}
 	if !showVersion {
 		t.Fatal("expected showVersion to be true")
+	}
+}
+
+func TestUnexpectedPositionalArgsError(t *testing.T) {
+	_, _, _, err := ParseFlags([]string{"https://example.com"})
+	if err == nil {
+		t.Fatal("expected error for positional argument")
+	}
+	if !strings.Contains(err.Error(), "--url") {
+		t.Fatalf("expected helpful --url hint, got %v", err)
+	}
+}
+
+func TestExplicitZeroDimensionsAreDetected(t *testing.T) {
+	cfg, _, _, err := ParseFlags([]string{"--url", "https://example.com", "--width", "0", "--height", "600"})
+	if err != nil {
+		t.Fatalf("expected ParseFlags to accept explicit zero width for Validate() to reject, got %v", err)
+	}
+	if cfg.Width != 0 || cfg.Height != 600 {
+		t.Fatalf("expected 0x600, got %dx%d", cfg.Width, cfg.Height)
+	}
+	if err := cfg.Validate(); err == nil || err.Error() != "width must be greater than 0" {
+		t.Fatalf("expected width validation error, got %v", err)
+	}
+
+	_, _, _, err = ParseFlags([]string{"--preset", "square", "--width", "0"})
+	if err == nil || err.Error() != "cannot use --preset with --width/--height" {
+		t.Fatalf("expected preset/width conflict error, got %v", err)
 	}
 }

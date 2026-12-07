@@ -6,22 +6,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // FindChrome locates a Chrome or Chromium binary. If explicit is non-empty it
-// is validated directly; otherwise OS-specific candidate paths are probed.
+// is validated directly (or looked up on PATH if not an absolute path);
+// otherwise OS-specific candidate paths are probed.
 func FindChrome(explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
-		if _, err := os.Stat(explicit); err != nil {
-			return "", fmt.Errorf("specified Chrome path does not exist: %s", explicit)
+		info, err := os.Stat(explicit)
+		if err == nil {
+			if info.IsDir() {
+				if runtime.GOOS == "darwin" && strings.HasSuffix(explicit, ".app") {
+					return "", fmt.Errorf("specified Chrome path is an app bundle directory, not an executable: %s (point to the binary inside Contents/MacOS/)", explicit)
+				}
+				return "", fmt.Errorf("specified Chrome path is a directory, not an executable: %s", explicit)
+			}
+			return explicit, nil
 		}
-		return explicit, nil
+		if !filepath.IsAbs(explicit) && !strings.ContainsAny(explicit, `/\`) {
+			if p, lookErr := exec.LookPath(explicit); lookErr == nil {
+				return p, nil
+			}
+		}
+		return "", fmt.Errorf("specified Chrome path does not exist: %s", explicit)
 	}
 
 	candidates := chromeCandidates()
 	for _, c := range candidates {
 		if filepath.IsAbs(c) {
-			if _, err := os.Stat(c); err == nil {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
 				return c, nil
 			}
 		} else {

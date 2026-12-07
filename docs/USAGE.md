@@ -56,8 +56,8 @@ gowebshot version vX.Y.Z (goX.Y, os/arch)
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--url` | URL to capture. Its presence switches gowebshot into non-interactive mode. | — |
-| `--dir` | Output directory | Current directory |
-| `--filename` | Output filename | `screenshot.png` |
+| `--dir` | Output directory (created automatically if missing; leading `~` expands to your home directory) | Current directory |
+| `--filename` | Output filename (`.png` extension optional; must not include directory separators) | `screenshot.png` |
 | `--preset` | Resolution preset | `widescreen` |
 | `--width` | Custom viewport width (requires `--height`) | — |
 | `--height` | Custom viewport height (requires `--width`) | — |
